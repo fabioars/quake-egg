@@ -1,0 +1,122 @@
+{
+    "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL - PTERODACTYL.IO",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-14T00:00:00-03:00",
+    "name": "nQuakesv (QuakeWorld)",
+    "author": "eggs@example.com",
+    "description": "Servidor QuakeWorld com MVDSV + KTX (1on1, 2on2, 4on4, FFA, CTF), instalado a partir do pacote nquakesv (github.com/marcusgadbem/nquakesv). Os binários são x86-64; em nodes arm64 o container roda emulado.",
+    "features": null,
+    "docker_images": {
+        "nQuakesv (imagem local)": "~quake-egg/nquakesv:latest"
+    },
+    "file_denylist": [],
+    "startup": "./mvdsv -port {{SERVER_PORT}} -game ktx +exec port1.cfg +exec pterodactyl.cfg",
+    "config": {
+        "files": "{\n    \"ktx/pterodactyl.cfg\": {\n        \"parser\": \"file\",\n        \"find\": {\n            \"hostname\": \"hostname \\\"{{env.SERVER_HOSTNAME}}\\\"\",\n            \"sv_admininfo\": \"sv_admininfo \\\"{{env.ADMIN_INFO}}\\\"\",\n            \"rcon_password\": \"rcon_password \\\"{{env.RCON_PASSWORD}}\\\"\",\n            \"qtv_password\": \"qtv_password \\\"{{env.QTV_PASSWORD}}\\\"\",\n            \"qtv_streamport\": \"qtv_streamport \\\"{{server.build.default.port}}\\\"\",\n            \"setmaster\": \"setmaster {{env.MASTER_SERVERS}}\",\n            \"set k_motd1\": \"set k_motd1 \\\"{{env.SERVER_HOSTNAME}}\\\"\",\n            \"set k_defmode\": \"set k_defmode \\\"{{env.DEFAULT_MODE}}\\\"\",\n            \"set k_defmap\": \"set k_defmap \\\"{{env.DEFAULT_MAP}}\\\"\"\n        }\n    }\n}",
+        "startup": "{\n    \"done\": \"Opening server TCP port\"\n}",
+        "logs": "{}",
+        "stop": "quit"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# nQuakesv (MVDSV + KTX) - script de instalação do egg\n#\n# Roda como root num container temporário; os arquivos do servidor ficam em\n# /mnt/server (que vira /home/container no servidor).\nset -eu\n\nREPO=\"${NQUAKESV_REPO:-https://github.com/marcusgadbem/nquakesv}\"\nREF=\"${NQUAKESV_REF:-master}\"\n\nif ! command -v git >/dev/null 2>&1; then\n    apt-get update && apt-get install -y --no-install-recommends git ca-certificates\nfi\n\nmkdir -p /mnt/server\ncd /mnt/server\n\n# O clone vai para dentro de /mnt/server: o /tmp do container de instalação é\n# um tmpfs pequeno e o repositório tem ~235 MB.\nTMP_CLONE=\"/mnt/server/.nquakesv-clone\"\n\necho \">> Baixando ${REPO} (${REF})\"\nrm -rf \"${TMP_CLONE}\"\ngit clone --quiet --depth 1 --branch \"${REF}\" \"${REPO}\" \"${TMP_CLONE}\"\nrm -rf \"${TMP_CLONE}/.git\"\n\necho \">> Copiando arquivos do servidor\"\ncp -a \"${TMP_CLONE}/.\" /mnt/server/\nrm -rf \"${TMP_CLONE}\"\n\n# Os scripts do repositório assumem /home/ubuntu/nquakesv e fazem o próprio\n# loop de restart; no Pterodactyl quem controla o processo é o Wings.\nrm -f start_*.sh stop_servers.sh update_*.sh\nrm -rf run\n\n# O mod Team Fortress do repositório não inicia com este binário do MVDSV\n# (SV_Error: PR_ExecuteProgram: NULL function) e não traz mapas de TF; o egg\n# roda só o KTX, então os arquivos dele (com senhas fixas) não são instalados.\nrm -rf fortress thundervote\n\nchmod +x mvdsv\n[ -f qwfwd/qwfwd.bin ] && chmod +x qwfwd/qwfwd.bin\nmkdir -p logs\n\nfor mod in ktx; do\n    [ -d \"${mod}\" ] || continue\n    mkdir -p \"${mod}/demos\"\n\n    # Remove os valores fixos do servidor original (IP público, senhas de rcon\n    # e de admin, hostname, master servers). Eles passam a vir das variáveis\n    # do egg, pelo pterodactyl.cfg abaixo.\n    for cfg in \"${mod}\"/port*.cfg \"${mod}/pwd.cfg\" \"${mod}/server.cfg\"; do\n        [ -f \"${cfg}\" ] || continue\n        sed -i -E '/^[[:space:]]*(hostname|sv_admininfo|sv_serverip|qtv_streamport|rcon_password|qtv_password|setmaster|localinfo[[:space:]]+adminpwd)([[:space:]]|$)/d' \"${cfg}\"\n    done\n\n    # Cada linha abaixo é reescrita pelo Wings a cada start (Configuration\n    # Files do egg), casando pelo começo da linha.\n    cat > \"${mod}/pterodactyl.cfg\" <<'EOF'\n// Gerenciado pelo Pterodactyl. As linhas abaixo são reescritas a cada start\n// com as variáveis do servidor (aba Startup do painel): edite lá, não aqui.\nhostname \"nQuakesv\"\nsv_admininfo \"\"\nrcon_password \"\"\nqtv_password \"\"\nqtv_streamport \"27500\"\nsetmaster\nset k_motd1 \"nQuakesv\"\nset k_defmode \"2on2\"\nset k_defmap \"dm4\"\nEOF\ndone\n\necho \">> Instalação concluída\"\n",
+            "container": "ghcr.io/pterodactyl/installers:debian",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Nome do servidor",
+            "description": "Nome exibido nos server browsers e na primeira linha do MOTD.",
+            "env_variable": "SERVER_HOSTNAME",
+            "default_value": "nQuakesv",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64|regex:/^[^\"]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Modo padrão",
+            "description": "Modo carregado quando o servidor inicia ou esvazia: 1on1, 2on2, 3on3, 4on4, 10on10, ffa ou ctf.",
+            "env_variable": "DEFAULT_MODE",
+            "default_value": "ffa",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:1on1,2on2,3on3,4on4,10on10,ffa,ctf",
+            "field_type": "text"
+        },
+        {
+            "name": "Mapa padrão",
+            "description": "Mapa para o qual o servidor volta quando o último jogador sai (ex.: dm4, dm6, e1m2).",
+            "env_variable": "DEFAULT_MAP",
+            "default_value": "dm4",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:32|regex:/^[A-Za-z0-9_-]+$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Senha de RCON",
+            "description": "Senha para administração remota (rcon). Vazio desativa o rcon.",
+            "env_variable": "RCON_PASSWORD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:32|regex:/^[^\"]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Senha do QTV",
+            "description": "Senha exigida para conectar um proxy QTV ao servidor. Vazio = sem senha.",
+            "env_variable": "QTV_PASSWORD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:32|regex:/^[^\"]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Admin",
+            "description": "Contato do admin exibido nos server browsers.",
+            "env_variable": "ADMIN_INFO",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:64|regex:/^[^\"]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Master servers",
+            "description": "Lista (separada por espaço) de master servers onde anunciar o servidor, ex.: master.quakeworld.nu:27000 qwmaster.ocrana.de:27000. Vazio = servidor não listado publicamente.",
+            "env_variable": "MASTER_SERVERS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:255|regex:/^[A-Za-z0-9.: -]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Repositório nquakesv",
+            "description": "Repositório git de onde o instalador baixa o servidor.",
+            "env_variable": "NQUAKESV_REPO",
+            "default_value": "https://github.com/marcusgadbem/nquakesv",
+            "user_viewable": false,
+            "user_editable": false,
+            "rules": "required|url|max:191",
+            "field_type": "text"
+        },
+        {
+            "name": "Branch/tag do repositório",
+            "description": "Branch ou tag usada na instalação.",
+            "env_variable": "NQUAKESV_REF",
+            "default_value": "master",
+            "user_viewable": false,
+            "user_editable": false,
+            "rules": "required|string|max:64|regex:/^[A-Za-z0-9._\\/-]+$/",
+            "field_type": "text"
+        }
+    ]
+}

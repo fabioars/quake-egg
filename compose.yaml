@@ -1,0 +1,168 @@
+# Pterodactyl v2 local (Panel + Wings) para desenvolver/testar o egg nQuakesv.
+#
+# Uso: ./scripts/setup.sh   (sobe tudo, cria admin, node, alocações e importa o egg)
+#
+# Como o localhost funciona para todo mundo:
+#   O Wings divide o network namespace com o Panel (network_mode: service:panel).
+#   Assim "localhost" é o mesmo lugar para o navegador (portas publicadas), para o
+#   Panel falando com o Wings (localhost:8443) e para o Wings falando com o Panel
+#   (http://localhost). Não precisa de /etc/hosts nem de domínio.
+#   No modo público do túnel, navegador e Panel passam a usar os hostnames da
+#   Cloudflare; o Wings continua falando com o Panel por localhost.
+
+name: quake-egg
+
+x-panel-environment: &panel-environment
+  APP_URL: "${APP_URL:-http://localhost}"
+  APP_TIMEZONE: "${APP_TIMEZONE:-America/Sao_Paulo}"
+  APP_SERVICE_AUTHOR: "noreply@example.com"
+  APP_ENV: "production"
+  APP_DEBUG: "false"
+  APP_ENVIRONMENT_ONLY: "true"
+  # Preenchido pelo scripts/tunnel.sh no modo público (Panel atrás do cloudflared).
+  TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+  DB_HOST: "database"
+  DB_PORT: "3306"
+  DB_DATABASE: "panel"
+  DB_USERNAME: "pterodactyl"
+  DB_PASSWORD: "${DB_PASSWORD:?rode ./scripts/setup.sh para gerar o .env}"
+  CACHE_STORE: "redis"
+  SESSION_DRIVER: "redis"
+  SESSION_CONNECTION: "sessions"
+  QUEUE_CONNECTION: "redis"
+  REDIS_HOST: "cache"
+  REDIS_QUEUE_RETRY_AFTER: "90"
+  # Sem servidor de e-mail local: os e-mails vão para o log do Panel.
+  MAIL_MAILER: "log"
+  MAIL_FROM_ADDRESS: "noreply@example.com"
+  QUEUE_WORKER_ENABLED: "true"
+  SCHEDULER_ENABLED: "true"
+
+services:
+  database:
+    image: mariadb:11.4
+    restart: unless-stopped
+    volumes:
+      - database:/var/lib/mysql
+    environment:
+      MARIADB_PASSWORD: "${DB_PASSWORD:?rode ./scripts/setup.sh para gerar o .env}"
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: "panel"
+      MARIADB_USER: "pterodactyl"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  cache:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  panel:
+    image: ghcr.io/pterodactyl/panel:${PANEL_VERSION:-v2.0.0}
+    restart: unless-stopped
+    stop_grace_period: 90s
+    ports:
+      - "127.0.0.1:80:80"       # Panel
+      # Wings API/websocket (mesmo network namespace). Não é 8080 porque o
+      # healthcheck do nginx do Panel já usa 127.0.0.1:8080 dentro do container.
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:2022:2022"   # Wings SFTP
+    depends_on:
+      database:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    volumes:
+      - panel_var:/app/var
+      - panel_nginx:/etc/nginx/http.d
+      - panel_logs:/app/storage/logs
+      - panel_extensions:/app/extensions
+      - panel_extension_assets:/app/public/assets/extensions
+      - ./egg:/egg:ro
+      # Só para o setup.sh gravar o config.yml do Wings (a imagem do Wings não tem shell).
+      - wings_config:/wings-config
+      - ./scripts/bootstrap.php:/bootstrap.php:ro
+    environment: *panel-environment
+
+  wings:
+    image: ghcr.io/pterodactyl/wings:${WINGS_VERSION:-v1.13.6}
+    restart: unless-stopped
+    network_mode: "service:panel"
+    tty: true
+    depends_on:
+      - panel
+    environment:
+      TZ: "${APP_TIMEZONE:-America/Sao_Paulo}"
+      WINGS_UID: 988
+      WINGS_GID: 988
+      WINGS_USERNAME: pterodactyl
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/containers/:/var/lib/docker/containers/
+      - wings_config:/etc/pterodactyl
+      # O Wings pede ao Docker para montar as pastas dos servidores, então o
+      # caminho precisa ser o mesmo dentro deste container e no host do Docker.
+      # Montar o volume no próprio caminho real dele resolve isso em Linux e no
+      # Docker Desktop (macOS/Windows), sem depender de pastas do host.
+      - wings_data:/var/lib/docker/volumes/quake-egg_wings_data/_data
+
+  # Opcional: Cloudflare Tunnel. Use ./scripts/tunnel.sh, que gera a pasta
+  # .cloudflared/ (config.yml + credenciais) antes de subir este serviço.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    # root só para conseguir ler o arquivo de credenciais (0600) montado do host.
+    user: "0:0"
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    environment:
+      # "debug" mostra cada sessão UDP/TCP vinda do WARP (útil para diagnosticar).
+      TUNNEL_LOGLEVEL: "${TUNNEL_LOGLEVEL:-info}"
+    volumes:
+      - ./.cloudflared:/etc/cloudflared:ro
+    networks:
+      default: {}
+      # Rede dos servidores de jogo, criada pelo Wings no primeiro boot
+      # (usada pelo modo privado, que roteia UDP até os servidores).
+      pterodactyl_nw: {}
+
+  # Opcional: jogo público em UDP via playit.gg (o Cloudflare Tunnel não expõe
+  # UDP publicamente). Sobe com `docker compose --profile playit up -d playit`
+  # depois de preencher PLAYIT_SECRET_KEY no .env (veja o README).
+  playit:
+    image: ghcr.io/playit-cloud/playit-agent:0.17
+    profiles: ["playit"]
+    restart: unless-stopped
+    environment:
+      SECRET_KEY: "${PLAYIT_SECRET_KEY:-}"
+    networks:
+      # Rede dos servidores: o túnel do playit aponta para ${GAME_GATEWAY}:27500.
+      pterodactyl_nw: {}
+
+volumes:
+  database:
+  redis:
+  panel_var:
+  panel_nginx:
+  panel_logs:
+  panel_extensions:
+  panel_extension_assets:
+  wings_config:
+  wings_data:
+    name: quake-egg_wings_data
+
+networks:
+  pterodactyl_nw:
+    name: pterodactyl_nw
+    external: true
